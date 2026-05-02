@@ -1,0 +1,797 @@
+/*
+ ============================================================
+  PHONEBOOK APPLICATION - Complete C++ Project
+  Features: BST, File Handling, Sorting, Searching,
+            Multithreading, OOP, CRUD Operations
+ ============================================================
+*/
+
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include <thread>
+#include <mutex>
+#include <chrono>
+#include <iomanip>
+#include <limits>
+#include <map>
+#include <functional>
+#include <stdexcept>
+#include <ctime>
+
+using namespace std;
+
+// ─────────────────────────────────────────────
+//  UTILITY: trim whitespace
+// ─────────────────────────────────────────────
+string trim(const string& s) {
+    size_t start = s.find_first_not_of(" \t\r\n");
+    size_t end   = s.find_last_not_of(" \t\r\n");
+    return (start == string::npos) ? "" : s.substr(start, end - start + 1);
+}
+
+// ─────────────────────────────────────────────
+//  CONTACT CLASS (OOP)
+// ─────────────────────────────────────────────
+class Contact {
+public:
+    int    id;
+    string name;
+    string phone;
+    string email;
+    string address;
+    string group;       // Family / Friend / Work / Other
+    string createdAt;
+
+    Contact() : id(0) {}
+
+    Contact(int id, string name, string phone,
+            string email, string address,
+            string group, string createdAt)
+        : id(id), name(name), phone(phone),
+          email(email), address(address),
+          group(group), createdAt(createdAt) {}
+
+    // Serialize to CSV line
+    string toCSV() const {
+        return to_string(id) + "|" + name + "|" + phone + "|"
+             + email + "|" + address + "|" + group + "|" + createdAt;
+    }
+
+    // Deserialize from CSV line
+    static Contact fromCSV(const string& line) {
+        stringstream ss(line);
+        string token;
+        vector<string> fields;
+        while (getline(ss, token, '|')) fields.push_back(token);
+        if (fields.size() < 7) throw runtime_error("Corrupt record");
+        return Contact(stoi(fields[0]), fields[1], fields[2],
+                       fields[3], fields[4], fields[5], fields[6]);
+    }
+
+    void display() const {
+        cout << "  ┌─────────────────────────────────────────┐\n";
+        cout << "  │  ID      : " << left << setw(29) << id       << "│\n";
+        cout << "  │  Name    : " << left << setw(29) << name     << "│\n";
+        cout << "  │  Phone   : " << left << setw(29) << phone    << "│\n";
+        cout << "  │  Email   : " << left << setw(29) << email    << "│\n";
+        cout << "  │  Address : " << left << setw(29) << address  << "│\n";
+        cout << "  │  Group   : " << left << setw(29) << group    << "│\n";
+        cout << "  │  Added   : " << left << setw(29) << createdAt<< "│\n";
+        cout << "  └─────────────────────────────────────────┘\n";
+    }
+};
+
+// ─────────────────────────────────────────────
+//  BST NODE
+// ─────────────────────────────────────────────
+struct BSTNode {
+    Contact data;
+    BSTNode* left;
+    BSTNode* right;
+    BSTNode(const Contact& c) : data(c), left(nullptr), right(nullptr) {}
+};
+
+// ─────────────────────────────────────────────
+//  BST CLASS (sorted by name)
+// ─────────────────────────────────────────────
+class BST {
+    BSTNode* root;
+
+    BSTNode* insert(BSTNode* node, const Contact& c) {
+        if (!node) return new BSTNode(c);
+        string lname = c.name; transform(lname.begin(), lname.end(), lname.begin(), ::tolower);
+        string rname = node->data.name; transform(rname.begin(), rname.end(), rname.begin(), ::tolower);
+        if (lname < rname) node->left  = insert(node->left,  c);
+        else               node->right = insert(node->right, c);
+        return node;
+    }
+
+    void inorder(BSTNode* node, vector<Contact>& result) const {
+        if (!node) return;
+        inorder(node->left, result);
+        result.push_back(node->data);
+        inorder(node->right, result);
+    }
+
+    void searchByName(BSTNode* node, const string& keyword, vector<Contact>& result) const {
+        if (!node) return;
+        string nname = node->data.name;
+        string kk = keyword;
+        transform(nname.begin(), nname.end(), nname.begin(), ::tolower);
+        transform(kk.begin(), kk.end(), kk.begin(), ::tolower);
+        if (nname.find(kk) != string::npos) result.push_back(node->data);
+        searchByName(node->left,  keyword, result);
+        searchByName(node->right, keyword, result);
+    }
+
+    void destroy(BSTNode* node) {
+        if (!node) return;
+        destroy(node->left);
+        destroy(node->right);
+        delete node;
+    }
+
+public:
+    BST() : root(nullptr) {}
+    ~BST() { destroy(root); }
+
+    void insert(const Contact& c) { root = insert(root, c); }
+
+    vector<Contact> inorderList() const {
+        vector<Contact> result;
+        inorder(root, result);
+        return result;
+    }
+
+    vector<Contact> searchName(const string& keyword) const {
+        vector<Contact> result;
+        searchByName(root, keyword, result);
+        return result;
+    }
+
+    void clear() { destroy(root); root = nullptr; }
+};
+
+// ─────────────────────────────────────────────
+//  FILE HANDLER
+// ─────────────────────────────────────────────
+class FileHandler {
+    string filename;
+public:
+    FileHandler(const string& fname) : filename(fname) {}
+
+    void saveAll(const vector<Contact>& contacts) {
+        ofstream f(filename, ios::trunc);
+        if (!f) throw runtime_error("Cannot open file for writing.");
+        for (auto& c : contacts) f << c.toCSV() << "\n";
+        f.close();
+    }
+
+    vector<Contact> loadAll() {
+        vector<Contact> contacts;
+        ifstream f(filename);
+        if (!f) return contacts;  // file may not exist yet
+        string line;
+        while (getline(f, line)) {
+            line = trim(line);
+            if (line.empty()) continue;
+            try { contacts.push_back(Contact::fromCSV(line)); }
+            catch (...) { /* skip corrupt lines */ }
+        }
+        f.close();
+        return contacts;
+    }
+};
+
+// ─────────────────────────────────────────────
+//  PHONEBOOK CLASS (Core Logic)
+// ─────────────────────────────────────────────
+class Phonebook {
+    vector<Contact> contacts;
+    BST bst;
+    FileHandler fh;
+    mutex mtx;
+    int nextId;
+
+    string currentTime() {
+        time_t now = time(nullptr);
+        char buf[20];
+        strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M", localtime(&now));
+        return string(buf);
+    }
+
+    void rebuildBST() {
+        bst.clear();
+        for (auto& c : contacts) bst.insert(c);
+    }
+
+    int findIndexById(int id) {
+        for (int i = 0; i < (int)contacts.size(); i++)
+            if (contacts[i].id == id) return i;
+        return -1;
+    }
+
+public:
+    Phonebook(const string& file) : fh(file), nextId(1) {
+        contacts = fh.loadAll();
+        for (auto& c : contacts)
+            if (c.id >= nextId) nextId = c.id + 1;
+        rebuildBST();
+    }
+
+    void save() {
+        lock_guard<mutex> lock(mtx);
+        fh.saveAll(contacts);
+    }
+
+    // ── ADD CONTACT ──
+    bool addContact(string name, string phone, string email,
+                    string address, string group) {
+        lock_guard<mutex> lock(mtx);
+        // Duplicate phone check
+        for (auto& c : contacts)
+            if (c.phone == phone) return false;
+        Contact nc(nextId++, name, phone, email, address, group, currentTime());
+        contacts.push_back(nc);
+        bst.insert(nc);
+        fh.saveAll(contacts);
+        return true;
+    }
+
+    // ── DELETE CONTACT ──
+    bool deleteContact(int id) {
+        lock_guard<mutex> lock(mtx);
+        int idx = findIndexById(id);
+        if (idx < 0) return false;
+        contacts.erase(contacts.begin() + idx);
+        rebuildBST();
+        fh.saveAll(contacts);
+        return true;
+    }
+
+    // ── UPDATE CONTACT ──
+    bool updateContact(int id, string name, string phone,
+                       string email, string address, string group) {
+        lock_guard<mutex> lock(mtx);
+        int idx = findIndexById(id);
+        if (idx < 0) return false;
+        contacts[idx].name    = name;
+        contacts[idx].phone   = phone;
+        contacts[idx].email   = email;
+        contacts[idx].address = address;
+        contacts[idx].group   = group;
+        rebuildBST();
+        fh.saveAll(contacts);
+        return true;
+    }
+
+    // ── SEARCH BY NAME (BST) ──
+    vector<Contact> searchByName(const string& keyword) {
+        lock_guard<mutex> lock(mtx);
+        return bst.searchName(keyword);
+    }
+
+    // ── SEARCH BY PHONE ──
+    vector<Contact> searchByPhone(const string& phone) {
+        lock_guard<mutex> lock(mtx);
+        vector<Contact> result;
+        for (auto& c : contacts)
+            if (c.phone.find(phone) != string::npos)
+                result.push_back(c);
+        return result;
+    }
+
+    // ── SEARCH BY GROUP ──
+    vector<Contact> searchByGroup(const string& group) {
+        lock_guard<mutex> lock(mtx);
+        vector<Contact> result;
+        string gl = group;
+        transform(gl.begin(), gl.end(), gl.begin(), ::tolower);
+        for (auto& c : contacts) {
+            string cg = c.group;
+            transform(cg.begin(), cg.end(), cg.begin(), ::tolower);
+            if (cg == gl) result.push_back(c);
+        }
+        return result;
+    }
+
+    // ── DISPLAY ALL (BST inorder = alphabetical) ──
+    vector<Contact> getAllSortedByName() {
+        lock_guard<mutex> lock(mtx);
+        return bst.inorderList();
+    }
+
+    // ── SORT BY PHONE ──
+    vector<Contact> getAllSortedByPhone() {
+        lock_guard<mutex> lock(mtx);
+        vector<Contact> sorted = contacts;
+        sort(sorted.begin(), sorted.end(),
+             [](const Contact& a, const Contact& b){ return a.phone < b.phone; });
+        return sorted;
+    }
+
+    // ── SORT BY GROUP ──
+    vector<Contact> getAllSortedByGroup() {
+        lock_guard<mutex> lock(mtx);
+        vector<Contact> sorted = contacts;
+        sort(sorted.begin(), sorted.end(),
+             [](const Contact& a, const Contact& b){
+                 string ag = a.group, bg = b.group;
+                 transform(ag.begin(), ag.end(), ag.begin(), ::tolower);
+                 transform(bg.begin(), bg.end(), bg.begin(), ::tolower);
+                 return ag < bg;
+             });
+        return sorted;
+    }
+
+    // ── GET BY ID ──
+    Contact* getById(int id) {
+        int idx = findIndexById(id);
+        return (idx >= 0) ? &contacts[idx] : nullptr;
+    }
+
+    // ── STATISTICS ──
+    map<string, int> groupStats() {
+        lock_guard<mutex> lock(mtx);
+        map<string, int> stats;
+        for (auto& c : contacts) stats[c.group]++;
+        return stats;
+    }
+
+    int totalContacts() {
+        lock_guard<mutex> lock(mtx);
+        return (int)contacts.size();
+    }
+
+    // ── EXPORT TO TXT ──
+    void exportToTxt(const string& fname) {
+        lock_guard<mutex> lock(mtx);
+        ofstream f(fname);
+        if (!f) throw runtime_error("Cannot create export file.");
+        f << "========== PHONEBOOK EXPORT ==========\n";
+        f << "Total Contacts: " << contacts.size() << "\n\n";
+        for (auto& c : bst.inorderList()) {
+            f << "ID: " << c.id << "\n";
+            f << "Name: " << c.name << "\n";
+            f << "Phone: " << c.phone << "\n";
+            f << "Email: " << c.email << "\n";
+            f << "Address: " << c.address << "\n";
+            f << "Group: " << c.group << "\n";
+            f << "Added: " << c.createdAt << "\n";
+            f << "--------------------------------------\n";
+        }
+        f.close();
+    }
+
+    // ── IMPORT FROM TXT (CSV format) ──
+    int importFromCSV(const string& fname) {
+        lock_guard<mutex> lock(mtx);
+        ifstream f(fname);
+        if (!f) throw runtime_error("Import file not found.");
+        int count = 0;
+        string line;
+        while (getline(f, line)) {
+            line = trim(line);
+            if (line.empty()) continue;
+            // Expected: name|phone|email|address|group
+            stringstream ss(line);
+            string token;
+            vector<string> fields;
+            while (getline(ss, token, '|')) fields.push_back(trim(token));
+            if (fields.size() < 5) continue;
+            bool dup = false;
+            for (auto& c : contacts)
+                if (c.phone == fields[1]) { dup = true; break; }
+            if (!dup) {
+                Contact nc(nextId++, fields[0], fields[1], fields[2],
+                           fields[3], fields[4], currentTime());
+                contacts.push_back(nc);
+                bst.insert(nc);
+                count++;
+            }
+        }
+        if (count > 0) fh.saveAll(contacts);
+        return count;
+    }
+
+    // ── CLEAR ALL ──
+    void clearAll() {
+        lock_guard<mutex> lock(mtx);
+        contacts.clear();
+        bst.clear();
+        fh.saveAll(contacts);
+        nextId = 1;
+    }
+};
+
+// ─────────────────────────────────────────────
+//  UI HELPERS
+// ─────────────────────────────────────────────
+void clearScreen() {
+    // Works on most terminals; GDB online supports this
+    cout << "\033[2J\033[H";
+}
+
+void pause() {
+    cout << "\n  Press ENTER to continue...";
+    cin.ignore(numeric_limits<streamsize>::max(), '\n');
+}
+
+void printHeader() {
+    cout << "\n";
+    cout << "  ╔══════════════════════════════════════════╗\n";
+    cout << "  ║       📒  PHONEBOOK APPLICATION          ║\n";
+    cout << "  ║      Built with BST + File Handling      ║\n";
+    cout << "  ╚══════════════════════════════════════════╝\n\n";
+}
+
+void printDivider() {
+    cout << "  ──────────────────────────────────────────\n";
+}
+
+string inputLine(const string& prompt) {
+    cout << "  " << prompt;
+    string s;
+    getline(cin, s);
+    return trim(s);
+}
+
+int inputInt(const string& prompt) {
+    while (true) {
+        cout << "  " << prompt;
+        string s;
+        getline(cin, s);
+        try {
+            int v = stoi(trim(s));
+            return v;
+        } catch (...) {
+            cout << "  [!] Please enter a valid number.\n";
+        }
+    }
+}
+
+string chooseGroup() {
+    cout << "\n  Groups: 1) Family  2) Friend  3) Work  4) Other\n";
+    string ch = inputLine("Choose group (1-4) or type name: ");
+    if (ch == "1") return "Family";
+    if (ch == "2") return "Friend";
+    if (ch == "3") return "Work";
+    if (ch == "4") return "Other";
+    return ch.empty() ? "Other" : ch;
+}
+
+void displayList(const vector<Contact>& list, const string& title) {
+    printDivider();
+    cout << "  " << title << " (" << list.size() << " found)\n";
+    printDivider();
+    if (list.empty()) {
+        cout << "  [No contacts found]\n";
+        return;
+    }
+    for (auto& c : list) c.display();
+}
+
+// ─────────────────────────────────────────────
+//  MULTITHREADED AUTO-SAVE (background)
+// ─────────────────────────────────────────────
+void autoSaveWorker(Phonebook* pb, bool* running) {
+    while (*running) {
+        this_thread::sleep_for(chrono::seconds(30));
+        if (*running) {
+            pb->save();
+            // Silent auto-save (no cout to avoid interleaving)
+        }
+    }
+}
+
+// ─────────────────────────────────────────────
+//  MENU FUNCTIONS
+// ─────────────────────────────────────────────
+
+void menuAdd(Phonebook& pb) {
+    clearScreen();
+    printHeader();
+    cout << "  ── ADD NEW CONTACT ──\n\n";
+
+    string name    = inputLine("Full Name    : ");
+    if (name.empty()) { cout << "  [!] Name cannot be empty.\n"; pause(); return; }
+
+    string phone   = inputLine("Phone Number : ");
+    if (phone.empty()) { cout << "  [!] Phone cannot be empty.\n"; pause(); return; }
+
+    string email   = inputLine("Email        : ");
+    string address = inputLine("Address      : ");
+    string group   = chooseGroup();
+
+    cout << "\n  Adding contact";
+    for (int i = 0; i < 3; i++) { cout << "."; cout.flush(); this_thread::sleep_for(chrono::milliseconds(200)); }
+    cout << "\n";
+
+    if (pb.addContact(name, phone, email, address, group)) {
+        cout << "  ✓ Contact added successfully!\n";
+    } else {
+        cout << "  [!] A contact with phone [" << phone << "] already exists.\n";
+    }
+    pause();
+}
+
+void menuView(Phonebook& pb) {
+    clearScreen();
+    printHeader();
+    cout << "  ── ALL CONTACTS ──\n";
+    cout << "  Sort by: 1) Name  2) Phone  3) Group\n";
+    string ch = inputLine("Choose (default=1): ");
+
+    vector<Contact> list;
+    string title;
+    if (ch == "2") { list = pb.getAllSortedByPhone(); title = "Sorted by Phone"; }
+    else if (ch == "3") { list = pb.getAllSortedByGroup(); title = "Sorted by Group"; }
+    else { list = pb.getAllSortedByName(); title = "Sorted by Name (A-Z)"; }
+
+    displayList(list, title);
+    pause();
+}
+
+void menuSearch(Phonebook& pb) {
+    clearScreen();
+    printHeader();
+    cout << "  ── SEARCH CONTACTS ──\n\n";
+    cout << "  Search by: 1) Name  2) Phone  3) Group  4) ID\n";
+    string ch = inputLine("Choose (1-4): ");
+
+    vector<Contact> result;
+    string title;
+
+    if (ch == "1") {
+        string kw = inputLine("Enter name keyword: ");
+        result = pb.searchByName(kw);
+        title = "Name search: \"" + kw + "\"";
+    } else if (ch == "2") {
+        string kw = inputLine("Enter phone (partial OK): ");
+        result = pb.searchByPhone(kw);
+        title = "Phone search: \"" + kw + "\"";
+    } else if (ch == "3") {
+        string grp = chooseGroup();
+        result = pb.searchByGroup(grp);
+        title = "Group: " + grp;
+    } else if (ch == "4") {
+        int id = inputInt("Enter contact ID: ");
+        Contact* c = pb.getById(id);
+        if (c) result.push_back(*c);
+        title = "ID search: " + to_string(id);
+    } else {
+        cout << "  [!] Invalid option.\n"; pause(); return;
+    }
+
+    displayList(result, title);
+    pause();
+}
+
+void menuUpdate(Phonebook& pb) {
+    clearScreen();
+    printHeader();
+    cout << "  ── UPDATE CONTACT ──\n\n";
+
+    int id = inputInt("Enter contact ID to update: ");
+    Contact* c = pb.getById(id);
+    if (!c) {
+        cout << "  [!] Contact with ID " << id << " not found.\n";
+        pause(); return;
+    }
+
+    cout << "\n  Current contact:\n";
+    c->display();
+    cout << "\n  [Leave blank to keep current value]\n\n";
+
+    string name    = inputLine("New Name    [" + c->name    + "]: ");
+    string phone   = inputLine("New Phone   [" + c->phone   + "]: ");
+    string email   = inputLine("New Email   [" + c->email   + "]: ");
+    string address = inputLine("New Address [" + c->address + "]: ");
+    cout << "  New Group   [" << c->group << "]: ";
+    string group   = chooseGroup();
+
+    if (name.empty())    name    = c->name;
+    if (phone.empty())   phone   = c->phone;
+    if (email.empty())   email   = c->email;
+    if (address.empty()) address = c->address;
+
+    if (pb.updateContact(id, name, phone, email, address, group))
+        cout << "\n  ✓ Contact updated successfully!\n";
+    else
+        cout << "  [!] Update failed.\n";
+
+    pause();
+}
+
+void menuDelete(Phonebook& pb) {
+    clearScreen();
+    printHeader();
+    cout << "  ── DELETE CONTACT ──\n\n";
+
+    int id = inputInt("Enter contact ID to delete: ");
+    Contact* c = pb.getById(id);
+    if (!c) {
+        cout << "  [!] Contact with ID " << id << " not found.\n";
+        pause(); return;
+    }
+
+    cout << "\n  Contact to delete:\n";
+    c->display();
+    string confirm = inputLine("Are you sure? (yes/no): ");
+
+    if (confirm == "yes" || confirm == "y") {
+        if (pb.deleteContact(id))
+            cout << "  ✓ Contact deleted.\n";
+        else
+            cout << "  [!] Deletion failed.\n";
+    } else {
+        cout << "  Deletion cancelled.\n";
+    }
+    pause();
+}
+
+void menuStats(Phonebook& pb) {
+    clearScreen();
+    printHeader();
+    cout << "  ── STATISTICS ──\n\n";
+    cout << "  Total Contacts : " << pb.totalContacts() << "\n\n";
+    cout << "  By Group:\n";
+    auto stats = pb.groupStats();
+    for (auto& kv : stats)
+        cout << "    " << left << setw(12) << kv.first << ": " << kv.second << "\n";
+    pause();
+}
+
+void menuExport(Phonebook& pb) {
+    clearScreen();
+    printHeader();
+    cout << "  ── EXPORT CONTACTS ──\n\n";
+    string fname = inputLine("Export filename (e.g. export.txt): ");
+    if (fname.empty()) fname = "phonebook_export.txt";
+    try {
+        pb.exportToTxt(fname);
+        cout << "  ✓ Exported to [" << fname << "] successfully.\n";
+    } catch (exception& e) {
+        cout << "  [!] " << e.what() << "\n";
+    }
+    pause();
+}
+
+void menuImport(Phonebook& pb) {
+    clearScreen();
+    printHeader();
+    cout << "  ── IMPORT CONTACTS ──\n\n";
+    cout << "  Format: name|phone|email|address|group  (one per line)\n\n";
+    string fname = inputLine("Import filename: ");
+    try {
+        int count = pb.importFromCSV(fname);
+        cout << "  ✓ Imported " << count << " new contact(s).\n";
+    } catch (exception& e) {
+        cout << "  [!] " << e.what() << "\n";
+    }
+    pause();
+}
+
+void menuClearAll(Phonebook& pb) {
+    clearScreen();
+    printHeader();
+    cout << "  ── CLEAR ALL CONTACTS ──\n\n";
+    cout << "  WARNING: This will delete ALL " << pb.totalContacts() << " contacts!\n";
+    string confirm = inputLine("Type 'DELETE ALL' to confirm: ");
+    if (confirm == "DELETE ALL") {
+        pb.clearAll();
+        cout << "  ✓ All contacts cleared.\n";
+    } else {
+        cout << "  Cancelled.\n";
+    }
+    pause();
+}
+
+void menuAddSample(Phonebook& pb) {
+    // Adding sample contacts for demo
+    vector<tuple<string,string,string,string,string>> samples = {
+        {"Alice Johnson",  "+91-9876543210", "alice@email.com",   "12 Park St, Mumbai",    "Friend"},
+        {"Bob Smith",      "+91-9123456789", "bob@work.com",      "45 Office Rd, Delhi",   "Work"},
+        {"Carol Williams", "+91-9988776655", "carol@email.com",   "78 Lake Ave, Pune",     "Family"},
+        {"David Brown",    "+91-9871234560", "david@email.com",   "23 River Rd, Chennai",  "Friend"},
+        {"Eve Davis",      "+91-9000011111", "eve@corp.com",      "56 Tech Park, Bengaluru","Work"},
+        {"Frank Wilson",   "+91-9012345678", "frank@email.com",   "34 Hill St, Kolkata",   "Family"},
+        {"Grace Lee",      "+91-9111222333", "grace@email.com",   "89 Garden Ln, Hyderabad","Friend"},
+        {"Henry Clark",    "+91-9444555666", "henry@biz.com",     "12 Business Bay, Surat", "Work"},
+    };
+    int added = 0;
+    for (auto& [n, p, e, a, g] : samples)
+        if (pb.addContact(n, p, e, a, g)) added++;
+    cout << "  ✓ Added " << added << " sample contacts.\n";
+    pause();
+}
+
+// ─────────────────────────────────────────────
+//  MAIN MENU
+// ─────────────────────────────────────────────
+void printMenu() {
+    clearScreen();
+    printHeader();
+    cout << "  ┌─────────────────────────────────────────┐\n";
+    cout << "  │              MAIN MENU                  │\n";
+    cout << "  ├─────────────────────────────────────────┤\n";
+    cout << "  │  1. Add Contact                         │\n";
+    cout << "  │  2. View All Contacts                   │\n";
+    cout << "  │  3. Search Contact                      │\n";
+    cout << "  │  4. Update Contact                      │\n";
+    cout << "  │  5. Delete Contact                      │\n";
+    cout << "  │  6. Statistics                          │\n";
+    cout << "  │  7. Export to File                      │\n";
+    cout << "  │  8. Import from File                    │\n";
+    cout << "  │  9. Load Sample Data (Demo)             │\n";
+    cout << "  │  10. Clear All Contacts                 │\n";
+    cout << "  │  0. Exit                                │\n";
+    cout << "  └─────────────────────────────────────────┘\n";
+    cout << "  Total contacts: " << 0 << " | Auto-save: ON (30s)\n";
+}
+
+// ─────────────────────────────────────────────
+//  MAIN
+// ─────────────────────────────────────────────
+int main() {
+    const string DATA_FILE = "phonebook_data.txt";
+    Phonebook pb(DATA_FILE);
+
+    // ── Background auto-save thread ──
+    bool running = true;
+    thread autoSaveThread(autoSaveWorker, &pb, &running);
+
+    while (true) {
+        clearScreen();
+        printHeader();
+        cout << "  ┌─────────────────────────────────────────┐\n";
+        cout << "  │              MAIN MENU                  │\n";
+        cout << "  ├─────────────────────────────────────────┤\n";
+        cout << "  │   1.  Add Contact                       │\n";
+        cout << "  │   2.  View All Contacts                 │\n";
+        cout << "  │   3.  Search Contact                    │\n";
+        cout << "  │   4.  Update Contact                    │\n";
+        cout << "  │   5.  Delete Contact                    │\n";
+        cout << "  │   6.  Statistics                        │\n";
+        cout << "  │   7.  Export to File                    │\n";
+        cout << "  │   8.  Import from File                  │\n";
+        cout << "  │   9.  Load Sample Data (Demo)           │\n";
+        cout << "  │   10. Clear All Contacts                │\n";
+        cout << "  │   0.  Exit                              │\n";
+        cout << "  └─────────────────────────────────────────┘\n";
+        cout << "  Total Contacts: " << pb.totalContacts()
+             << "  |  Auto-save: ON\n\n";
+
+        string choice = inputLine("Enter choice: ");
+
+        if      (choice == "1")  menuAdd(pb);
+        else if (choice == "2")  menuView(pb);
+        else if (choice == "3")  menuSearch(pb);
+        else if (choice == "4")  menuUpdate(pb);
+        else if (choice == "5")  menuDelete(pb);
+        else if (choice == "6")  menuStats(pb);
+        else if (choice == "7")  menuExport(pb);
+        else if (choice == "8")  menuImport(pb);
+        else if (choice == "9")  menuAddSample(pb);
+        else if (choice == "10") menuClearAll(pb);
+        else if (choice == "0")  break;
+        else {
+            cout << "  [!] Invalid option. Please try again.\n";
+            this_thread::sleep_for(chrono::milliseconds(800));
+        }
+    }
+
+    // ── Cleanup ──
+    running = false;
+    autoSaveThread.join();
+    pb.save();
+
+    clearScreen();
+    printHeader();
+    cout << "  ✓ Data saved. Goodbye!\n\n";
+    return 0;
+}
